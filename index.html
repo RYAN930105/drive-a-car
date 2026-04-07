@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>Initial Mini JS - Final Stages Enhanced</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #ffffff; font-family: 'Courier New', Courier, monospace; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        /* 選單樣式 */
+        #menu { 
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; 
+            background: rgba(255,255,255,0.95); display: flex; flex-direction: column; 
+            justify-content: center; align-items: center; z-index: 100; pointer-events: auto;
+        }
+        .stage-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-top: 20px; }
+        .stage-btn { 
+            background: #f0f0f0; color: #333; border: 2px solid #333; padding: 15px; 
+            cursor: pointer; transition: 0.2s; text-align: center; width: 120px;
+        }
+        .stage-btn:hover { background: #333; color: #fff; }
+
+        /* 遊戲中 UI */
+        .game-hud { position: absolute; bottom: 30px; right: 30px; color: #000; text-align: right; }
+        .speed-val { font-size: 60px; font-weight: 900; color: #ff3e3e; }
+        .timer-val { font-size: 24px; color: #333; }
+        .back-btn { 
+            position: absolute; top: 20px; right: 20px; pointer-events: auto;
+            background: rgba(0,0,0,0.1); color: #000; border: 1px solid #000; padding: 5px 15px; cursor: pointer;
+        }
+        .ctrl-info { position: absolute; top: 20px; left: 20px; color: #666; font-size: 12px; }
+        
+        /* 排行榜 */
+        #leaderboard { position: absolute; top: 80px; left: 20px; color: #000; background: rgba(255,255,255,0.7); padding: 10px; font-size: 14px; border: 1px solid #ccc; display: block; }
+        #drift-label { background:#ff0055; color:white; display:none; padding:2px 10px; font-weight:bold; text-align: center; }
+    </style>
+</head>
+<body>
+
+<div id="menu">
+    <h1 style="color: #000; letter-spacing: 5px;">RACING SELECT</h1>
+    
+    <div style="color: #000; margin-bottom: 10px;">
+        車身顏色：
+        <input type="color" id="car-color" value="#ff0000" onchange="updateCarColor(this.value)" style="cursor:pointer; pointer-events: auto;">
+    </div>
+
+    <div class="stage-grid">
+        <div class="stage-btn" onclick="initGame('8')">關卡 8<br><small>無限迴圈</small></div>
+        <div class="stage-btn" onclick="initGame('3')">關卡 3<br><small>交錯山道</small></div>
+        <div class="stage-btn" onclick="initGame('o')">關卡 O<br><small>螺旋地獄</small></div>
+        <div class="stage-btn" onclick="initGame('s')">關卡 S<br><small>五星賽道</small></div>
+        <div class="stage-btn" onclick="initGame('z')">關卡 Z<br><small>極限折返</small></div>
+    </div>
+
+    <div style="margin-top: 25px; color: #666;">
+        模式：<button onclick="toggleTrans()" id="trans-btn" style="cursor:pointer; pointer-events: auto;">自排 (AT)</button>
+    </div>
+</div>
+
+<div id="ui-layer">
+    <div class="ctrl-info">
+        WASD: 駕駛 | SPACE: 甩尾<br>
+        Shift: 升檔 | Ctrl: 降檔<br>
+        ESC: 返回選單
+    </div>
+    <div id="leaderboard">
+        <b>最佳紀錄 (LAP)</b><br>
+        <span id="best-time">--:--:---</span>
+    </div>
+    <button class="back-btn" onclick="backToMenu()">EXIT</button>
+    <div class="game-hud">
+        <div class="timer-val" id="timer">LAP 00:00:00</div>
+        <div id="drift-label">DRIFT</div>
+        <div>GEAR: <span id="gear-txt">1</span></div>
+        <div class="speed-val" id="speedometer">0</div>
+        <div>KM/H</div>
+    </div>
+</div>
+
+<script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.157.0/build/three.module.js';
+
+    let scene, camera, renderer, car, trackMesh, loopId;
+    let speed = 0, carRot = 0, vel = new THREE.Vector3();
+    let isManual = false, gear = 1, carHexColor = 0xff0000;
+    let startTime, lapRunning = false, bestTime = Infinity;
+    const keys = {};
+    const particles = [], skidMarks = [];
+    
+    // 賽道寬度與縮放係數
+    const TRACK_WIDTH = 80; 
+    const SCALE = 10;
+
+    const trackShapes = {
+        '8': [new THREE.Vector3(0,0,0), new THREE.Vector3(40,0,20), new THREE.Vector3(80,0,0), new THREE.Vector3(40,0,-20), new THREE.Vector3(0,0,0), new THREE.Vector3(-40,0,20), new THREE.Vector3(-80,0,0), new THREE.Vector3(-40,0,-20)],
+        '3': [new THREE.Vector3(0,0,0), new THREE.Vector3(40,0,40), new THREE.Vector3(80,0,0), new THREE.Vector3(40,0,-40), new THREE.Vector3(0,0,-60), new THREE.Vector3(-40,0,-40)],
+        'o': [new THREE.Vector3(0,0,0), new THREE.Vector3(30,0,30), new THREE.Vector3(60,0,0), new THREE.Vector3(30,0,-60), new THREE.Vector3(-30,0,-30), new THREE.Vector3(0,0,0)],
+        's': [new THREE.Vector3(0,0,50), new THREE.Vector3(30,0,-30), new THREE.Vector3(-40,0,20), new THREE.Vector3(40,0,20), new THREE.Vector3(-30,0,-30)],
+        'z': [new THREE.Vector3(0,0,0), new THREE.Vector3(60,0,10), new THREE.Vector3(0,0,20), new THREE.Vector3(60,0,30), new THREE.Vector3(0,0,40)]
+    };
+
+    window.updateCarColor = (val) => { carHexColor = parseInt(val.replace('#','0x')); };
+    window.toggleTrans = () => {
+        isManual = !isManual;
+        document.getElementById('trans-btn').innerText = isManual ? "手排 (MT)" : "自排 (AT)";
+    };
+
+    window.backToMenu = () => {
+        cancelAnimationFrame(loopId);
+        document.getElementById('menu').style.display = 'flex';
+        lapRunning = false;
+    };
+
+    window.initGame = (type) => {
+        document.getElementById('menu').style.display = 'none';
+        setupThree(type);
+        startTime = Date.now();
+        lapRunning = true;
+        animate();
+    };
+
+    let curve;
+    function setupThree(type) {
+        if(renderer) document.body.removeChild(renderer.domElement);
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xffffff);
+        scene.fog = new THREE.Fog(0xffffff, 100, 1500);
+
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 5000);
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+        const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+        sun.position.set(50, 100, 50);
+        scene.add(sun);
+
+        // 放大賽道坐標
+        const scaledPoints = trackShapes[type].map(p => p.clone().multiplyScalar(SCALE));
+        curve = new THREE.CatmullRomCurve3(scaledPoints, true);
+        
+        // 建立賽道模型
+        const tubeGeo = new THREE.TubeGeometry(curve, 200, TRACK_WIDTH, 20, true);
+        const tubeMat = new THREE.MeshStandardMaterial({ color: 0x444444, roughness: 0.8 });
+        trackMesh = new THREE.Mesh(tubeGeo, tubeMat);
+        trackMesh.scale.set(1, 0.01, 1); // 壓扁
+        scene.add(trackMesh);
+
+        // 起終點標記
+        const finishGeo = new THREE.BoxGeometry(TRACK_WIDTH * 2, 0.2, 5);
+        const finishMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 });
+        const finishLine = new THREE.Mesh(finishGeo, finishMat);
+        finishLine.position.copy(scaledPoints[0]);
+        scene.add(finishLine);
+
+        // 車子
+car = new THREE.Group();
+        // 假設要放大 1.5 倍：寬 6, 高 2.25, 長 12
+        const body = new THREE.Mesh(new THREE.BoxGeometry(6, 2.25, 12), new THREE.MeshStandardMaterial({color: carHexColor}));
+        
+        // 關鍵：高度的一半 (2.25 / 2 = 1.125)
+        body.position.y = 1.125; 
+        
+        car.add(body);
+        scene.add(car);
+        
+        // 重設物理狀態
+        const startPos = scaledPoints[0];
+        car.position.set(startPos.x, 0, startPos.z);
+        carRot = Math.atan2(scaledPoints[1].x - scaledPoints[0].x, scaledPoints[1].z - scaledPoints[0].z);
+        speed = 0; vel.set(0,0,0); gear = 1;
+        
+        // 清除舊粒子與痕跡
+        particles.forEach(p => scene.remove(p.mesh));
+        particles.length = 0;
+        skidMarks.forEach(s => scene.remove(s));
+        skidMarks.length = 0;
+    }
+
+    function createSmoke() {
+        const pGeo = new THREE.SphereGeometry(0.5, 4, 4);
+        const pMat = new THREE.MeshBasicMaterial({color: 0xcccccc, transparent: true, opacity: 0.6});
+        const p = new THREE.Mesh(pGeo, pMat);
+        p.position.copy(car.position);
+        scene.add(p);
+        particles.push({mesh: p, life: 1.0});
+    }
+
+    function createSkidMark() {
+        const sGeo = new THREE.PlaneGeometry(3.5, 1);
+        const sMat = new THREE.MeshBasicMaterial({color: 0x111111, transparent: true, opacity: 0.2, side: THREE.DoubleSide});
+        const s = new THREE.Mesh(sGeo, sMat);
+        s.rotation.x = -Math.PI/2;
+        s.position.copy(car.position).y = 0.02;
+        s.rotation.z = carRot;
+        scene.add(s);
+        skidMarks.push(s);
+        if(skidMarks.length > 200) scene.remove(skidMarks.shift());
+    }
+
+    window.addEventListener('keydown', e => {
+        keys[e.code] = true;
+        if(e.code === 'Escape') backToMenu();
+        if(isManual) {
+            if(e.code === 'ShiftLeft' && gear < 5) gear++;
+            if(e.code === 'ControlLeft' && gear > 1) gear--;
+        }
+    });
+    window.addEventListener('keyup', e => keys[e.code] = false);
+
+    function animate() {
+        loopId = requestAnimationFrame(animate);
+
+        const now = Date.now();
+        const diff = now - startTime;
+        document.getElementById('timer').innerText = `LAP ${new Date(diff).toISOString().substr(14, 9)}`;
+
+        // 檢查起點/終點 (簡單距離檢測)
+        const startPos = curve.points[0];
+        if (diff > 2000 && car.position.distanceTo(startPos) < 20) {
+            if (diff < bestTime) {
+                bestTime = diff;
+                document.getElementById('best-time').innerText = new Date(diff).toISOString().substr(14, 9);
+            }
+            startTime = now; // 重新計圈
+        }
+
+        // 檔位速度邏輯 (放大速度以適應大地圖)
+        const gearRatios = [0, 1.8, 3.8, 5.8, 7.8, 11.0];
+        if(!isManual) gear = Math.min(5, Math.floor(speed * 0.6) + 1);
+        document.getElementById('gear-txt').innerText = gear;
+
+        if(keys['KeyW'] || keys['ArrowUp']) {
+            if(speed < gearRatios[gear]) speed += 0.05;
+        }
+        if(keys['KeyS'] || keys['ArrowDown']) speed -= 0.1;
+        speed *= 0.99;
+
+        // 甩尾物理
+        let drift = keys['Space'];
+        let grip = drift ? 0.90 : 0.97;
+        let turn = (drift ? 0.05 : 0.03) * (Math.min(speed*0.5, 1));
+
+        if(keys['KeyA'] || keys['ArrowLeft']) carRot += turn;
+        if(keys['KeyD'] || keys['ArrowRight']) carRot -= turn;
+
+        const forward = new THREE.Vector3(Math.sin(carRot), 0, Math.cos(carRot));
+        vel.lerp(forward.multiplyScalar(speed), 1 - grip);
+        
+        // 邊界碰撞檢測: 檢查預計位置是否在賽道上
+        const nextPos = car.position.clone().add(vel);
+        const closestPoint = curve.getPointAt(curve.getUtoTmapping(0)); // 預設
+        
+        // 取得曲線上最近的一點
+        const trackPoint = curve.getPoint(curve.getUtoTmapping(curve.findClosestPointToPoint(nextPos)));
+        const dist = nextPos.distanceTo(trackPoint);
+
+        if(dist < TRACK_WIDTH - 2) {
+            car.position.copy(nextPos);
+        } else {
+            speed *= 0.5; // 撞牆減速
+            vel.multiplyScalar(0.5);
+        }
+
+        car.rotation.y = carRot;
+
+        // 特效
+        if(drift && speed > 0.5) {
+            createSmoke();
+            createSkidMark();
+            document.getElementById('drift-label').style.display = 'block';
+        } else {
+            document.getElementById('drift-label').style.display = 'none';
+        }
+
+        particles.forEach((p, i) => {
+            p.life -= 0.02;
+            p.mesh.material.opacity = p.life;
+            p.mesh.scale.multiplyScalar(1.05);
+            if(p.life <= 0) {
+                scene.remove(p.mesh);
+                particles.splice(i, 1);
+            }
+        });
+
+        // 攝影機隨動
+        const cp = car.position.clone().add(new THREE.Vector3(-Math.sin(carRot)*60, 30, -Math.cos(carRot)*60));
+        camera.position.lerp(cp, 0.1);
+        camera.lookAt(car.position);
+
+        document.getElementById('speedometer').innerText = Math.floor(speed * 40);
+        renderer.render(scene, camera);
+    }
+
+    // 擴充：尋找曲線上最近點的輔助函式
+    THREE.Curve.prototype.findClosestPointToPoint = function(point) {
+        let minTime = 0, minDist = Infinity;
+        for (let i = 0; i <= 100; i++) {
+            const t = i / 100;
+            const p = this.getPoint(t);
+            const d = p.distanceToSquared(point);
+            if (d < minDist) { minDist = d; minTime = t; }
+        }
+        return minTime;
+    };
+</script>
+</body>
+</html>
